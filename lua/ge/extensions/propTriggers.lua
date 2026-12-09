@@ -481,6 +481,118 @@ local function findAvailableProp(beObj, vData, candidates)
     return nil, nil, nil
 end
 
+-- "topSurfaceOnly": where surfaces of a trigger mesh lie on each other, only the top one is drawn, so the highlight has one even layer.
+-- Done once per mesh: (1) a triangle with another surface within `eps` in front of all of it (centre and three inner points, along
+-- its normal) is covered and dropped; (2) of what is left, a triangle with a surface within `eps` right behind all of it is a
+-- sticker lying on that surface (an icon decal on a button) and is dropped, unless that leaves nothing behind it.
+-- The full mesh is still used for picking. Cached per mesh table (the loaders return the same table until the file changes).
+local topSurfaceCache = setmetatable({}, { __mode = "k" })
+local TOP_SURFACE_DEFAULT_EPS = 0.003
+local TOP_SURFACE_MAX_TRIS = 4000
+
+local function parseTopSurfaceOnly(raw)
+    if raw == true or raw == "true" then return TOP_SURFACE_DEFAULT_EPS end
+    local n = tonumber(raw)
+    if n and n > 0 and n < 1 then return n end
+    return nil
+end
+
+local function keepTopSurfaces(tris, eps)
+    if not tris or #tris == 0 then return tris end
+    local byEps = topSurfaceCache[tris]
+    if byEps and byEps[eps] then return byEps[eps] end
+    local n = #tris
+    if n > TOP_SURFACE_MAX_TRIS then
+        log('W', logTag, 'topSurfaceOnly skipped: mesh has ' .. n .. ' triangles (limit ' .. TOP_SURFACE_MAX_TRIS .. ')')
+        return tris
+    end
+
+    -- flat arrays: corner a, edges e1 e2, unit normal, four sample points
+    local ax, ay, az, e1x, e1y, e1z, e2x, e2y, e2z = {}, {}, {}, {}, {}, {}, {}, {}, {}
+    local nx, ny, nz, ok, smp = {}, {}, {}, {}, {}
+    for i = 1, n do
+        local t = tris[i]
+        local a, b, c = t[1], t[2], t[3]
+        ax[i], ay[i], az[i] = a.x, a.y, a.z
+        e1x[i], e1y[i], e1z[i] = b.x - a.x, b.y - a.y, b.z - a.z
+        e2x[i], e2y[i], e2z[i] = c.x - a.x, c.y - a.y, c.z - a.z
+        local cx = e1y[i] * e2z[i] - e1z[i] * e2y[i]
+        local cy = e1z[i] * e2x[i] - e1x[i] * e2z[i]
+        local cz = e1x[i] * e2y[i] - e1y[i] * e2x[i]
+        local len = math.sqrt(cx * cx + cy * cy + cz * cz)
+        ok[i] = len > 1e-12
+        if ok[i] then
+            nx[i], ny[i], nz[i] = cx / len, cy / len, cz / len
+            local mx, my, mz = (a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3
+            smp[i] = {
+                mx, my, mz,
+                mx + (a.x - mx) * 0.6, my + (a.y - my) * 0.6, mz + (a.z - mz) * 0.6,
+                mx + (b.x - mx) * 0.6, my + (b.y - my) * 0.6, mz + (b.z - mz) * 0.6,
+                mx + (c.x - mx) * 0.6, my + (c.y - my) * 0.6, mz + (c.z - mz) * 0.6,
+            }
+        end
+    end
+
+    -- does a ray from (ox,oy,oz) along (dx,dy,dz) meet triangle j within eps?
+    local function hit(ox, oy, oz, dx, dy, dz, j)
+        local px = dy * e2z[j] - dz * e2y[j]
+        local py = dz * e2x[j] - dx * e2z[j]
+        local pz = dx * e2y[j] - dy * e2x[j]
+        local det = e1x[j] * px + e1y[j] * py + e1z[j] * pz
+        if det > -1e-12 and det < 1e-12 then return false end
+        local inv = 1 / det
+        local tx, ty, tz = ox - ax[j], oy - ay[j], oz - az[j]
+        local u = (tx * px + ty * py + tz * pz) * inv
+        if u < -1e-6 or u > 1 + 1e-6 then return false end
+        local qx = ty * e1z[j] - tz * e1y[j]
+        local qy = tz * e1x[j] - tx * e1z[j]
+        local qz = tx * e1y[j] - ty * e1x[j]
+        local v = (dx * qx + dy * qy + dz * qz) * inv
+        if v < -1e-6 or u + v > 1 + 1e-6 then return false end
+        local dist = (e2x[j] * qx + e2y[j] * qy + e2z[j] * qz) * inv
+        return dist >= 0 and dist <= eps
+    end
+
+    -- true when every sample point of triangle i has a live surface within eps on that side (sign +1 in front, -1 behind)
+    local function allSamplesHit(i, sign, alive)
+        local dx, dy, dz = nx[i] * sign, ny[i] * sign, nz[i] * sign
+        local s = smp[i]
+        for k = 1, 10, 3 do
+            local ox, oy, oz = s[k] + dx * 1e-5, s[k + 1] + dy * 1e-5, s[k + 2] + dz * 1e-5
+            local found = false
+            for j = 1, n do
+                if j ~= i and alive[j] and hit(ox, oy, oz, dx, dy, dz, j) then
+                    found = true
+                    break
+                end
+            end
+            if not found then return false end
+        end
+        return true
+    end
+
+    local alive = {}
+    for i = 1, n do alive[i] = ok[i] and not allSamplesHit(i, 1, ok) end
+    local stickers = {}
+    for i = 1, n do
+        if alive[i] and allSamplesHit(i, -1, alive) then stickers[#stickers + 1] = i end
+    end
+    for _, i in ipairs(stickers) do
+        alive[i] = false
+        if not allSamplesHit(i, -1, alive) then alive[i] = true end -- two stickers on each other: keep one
+    end
+
+    local kept = {}
+    for i = 1, n do
+        if alive[i] then kept[#kept + 1] = tris[i] end
+    end
+    if #kept == 0 then kept = tris end
+    byEps = byEps or {}
+    byEps[eps] = kept
+    topSurfaceCache[tris] = byEps
+    return kept
+end
+
 -- Optional per-trigger colours: {r,g,b,a} / [r,g,b,a] / "#RRGGBB" / "#RRGGBBAA".
 -- Components may be 0..1 or 0..255 (anything above 1 is treated as 0..255). Returns {r,g,b,a} in 0..1 or nil.
 local function parseTriggerColor(raw)
@@ -570,6 +682,7 @@ local function parseTriggersTable(vehId, triggersTable, isTriggers2)
                         hoverColor  = (not isTriggers2) and parseTriggerColor(col(row, "hoverColor", -1)) or nil,
                         pressColor  = (not isTriggers2) and parseTriggerColor(col(row, "pressColor", -1)) or nil,
                         bubbleColor = (not isTriggers2) and parseTriggerColor(col(row, "bubbleColor", -1)) or nil,
+                        topSurfaceOnly = parseTopSurfaceOnly(col(row, "topSurfaceOnly", -1)),
                         alpha       = 0,
                         isTriggers2 = isTriggers2,
                     })
@@ -949,6 +1062,7 @@ local function loadMeshTriggersOBJ(vehId)
                 end
                 trg._debugMeshPath = sourcePath
                 trg.meshVerts = verts
+                trg.meshDrawVerts = (verts and trg.topSurfaceOnly) and keepTopSurfaces(verts, trg.topSurfaceOnly) or nil
                 
                 if verts and #verts > 0 then
                     local minB = vec3(math.huge, math.huge, math.huge)
@@ -1267,8 +1381,9 @@ local function onPreRender(dt)
                         local sy = trg._meshScale and trg._meshScale.y or (hy * 2)
                         local sz = trg._meshScale and trg._meshScale.z or (hz * 2)
                         local ax, ay, az = trg._ax, trg._ay, trg._az
-                        for i=1, #trg.meshVerts do
-                            local tri = trg.meshVerts[i]
+                        local drawTris = trg.meshDrawVerts or trg.meshVerts
+                        for i=1, #drawTris do
+                            local tri = drawTris[i]
                             local tv1, tv2, tv3 = tri[1], tri[2], tri[3]
                             
                             local v1 = drawCenter + ax*(tv1.x*sx) + ay*(tv1.y*sy) + az*(tv1.z*sz)
@@ -1387,11 +1502,17 @@ local function onPreRender(dt)
                         hy = hoveredTrgObj.halfSize and hoveredTrgObj.halfSize.y or 0.1,
                         hz = hoveredTrgObj.halfSize and hoveredTrgObj.halfSize.z or 0.1,
                         actionTitles = actionTitles,
+                        -- bubble colour: "bubbleColor", else the trigger's own base "color" (like vanilla triggers2), else blue
                         color = hoveredTrgObj.bubbleColor and {
                             r = hoveredTrgObj.bubbleColor.r,
                             g = hoveredTrgObj.bubbleColor.g,
                             b = hoveredTrgObj.bubbleColor.b,
                             a = hoveredTrgObj.bubbleColor.a or 0.75,
+                        } or hoveredTrgObj.color and {
+                            r = hoveredTrgObj.color.r,
+                            g = hoveredTrgObj.color.g,
+                            b = hoveredTrgObj.color.b,
+                            a = 1,
                         } or {r=0.235, g=0.396, b=1.0, a=0.75},
                         name = hoveredId
                     }
