@@ -18,6 +18,8 @@ Traditionally, BeamNG triggers (`vehicleTriggers`) are bound to static JBeam nod
 - **Dynamic Event Links:** Features a `propTriggerEventLinks` system that works identically to `triggerEventLinks2`.
 - **Transform Offsets:** Easily offset the clickable area relative to the prop using `baseTranslation` and `baseRotation`.
 - **Per-Trigger Colours:** Optional `color`, `hoverColor`, `pressColor` and `bubbleColor` columns give each trigger its own idle, hover, pressed and 0.39 bubble colour (see section 2c). The bubble takes the trigger's `color` when no `bubbleColor` is given.
+- **Drag (`dragX` / `dragY`):** Hold the left button on a trigger and drag: two event links get the cursor's travel as `-1 .. 1` values, like a joystick. For mirror adjusters, sliders, seat or steering column switches (see section 5b).
+- **Press and Release Stay Together:** The trigger that takes a mouse press also gets its release, wherever the cursor is by then, so hold-type actions (`onUp`) are never left hanging.
 - **Top Surface Only (`topSurfaceOnly`):** For a trigger mesh with surfaces lying on each other (an icon decal on a button, a cap on a knob) only the top layer is highlighted, so the highlight has one even layer without flicker (see section 2d).
 
 ---
@@ -225,6 +227,41 @@ Map triggers to actions defined in your vehicle's `interaction.json` (or `input_
 | `wheelUp` | **Mouse Wheel Scroll Up** (or `wheel_up`) | Volume up, fan speed up, menu up |
 | `wheelDown` | **Mouse Wheel Scroll Down** (or `wheel_down`) | Volume down, fan speed down, menu down |
 | `wheel` | **Mouse Wheel Delta** (`+1` on up, `-1` on down) | Direct step input |
+| `dragX` | **Left Button Held, Cursor Moved Sideways** (`-1 .. 1`, right positive) | Joystick, slider, mirror aim |
+| `dragY` | **Left Button Held, Cursor Moved Up / Down** (`-1 .. 1`, up positive) | Joystick, slider, mirror aim |
+
+A press and its release always go to the same trigger: `action0` / `action1` / `action2` send `1` when the button goes down on a trigger and `0` when it comes up again, also when the cursor has left the trigger by then. The old hardcoded `action` string of a row still runs only on a click that ends on the trigger.
+
+### 5b. Drag (`dragX` / `dragY`)
+
+While the left button is held on a trigger that has a `dragX` or `dragY` link, those links receive how far the cursor has moved since the press: `-1 .. 1`, right and up positive. `1` is one drag radius, and the two values together stay inside the unit circle, like a joystick. When the button is let go both get `0`. `action0` of the same trigger still gets its `1` (press) and `0` (release), so it can be used to know that the control is held.
+
+The drag radius is a share of the window height: `0.1` by default (108 px on a 1080 px high window). Set the optional row field `dragRadius` on the `propTriggers` row to change it.
+
+The values are not `0` or `1` only, so the actions must use `onChange` with `VALUE`:
+
+```json
+// jbeam
+"propTriggers":[
+    ["id", "targetProp", "type", "size", "meshName", "baseTranslation", "baseRotation", "action", "dragRadius"],
+    ["mirror_joystick", "mirror_knob", "mesh", {"x":1, "y":1, "z":1}, "", {"x":0, "y":0, "z":0}, {"x":0, "y":0, "z":0}, "", 0.08]
+],
+"propTriggerEventLinks":[
+    ["triggerId", "triggerInput", "inputAction"],
+    ["mirror_joystick", "action0", "mirror_joystick_hold"],
+    ["mirror_joystick", "dragX",   "mirror_joystick_x"],
+    ["mirror_joystick", "dragY",   "mirror_joystick_y"]
+],
+```
+
+```json
+// interaction.json
+"mirror_joystick_hold": { "onDown": "myController.setHeld(true)", "onUp": "myController.setHeld(false)", "title": "Aim mirror (hold and drag)" },
+"mirror_joystick_x":    { "onChange": "myController.setDrag('x', VALUE)", "title": "Mirror left / right" },
+"mirror_joystick_y":    { "onChange": "myController.setDrag('y', VALUE)", "title": "Mirror up / down" }
+```
+
+The vehicle code decides what the values do: move something at a speed set by the value (a joystick), or follow the value directly (a slider). A link's `invert` flips the sign.
 
 ---
 
