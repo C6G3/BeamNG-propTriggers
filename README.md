@@ -113,7 +113,7 @@ Every column is optional and can be added to any `propTriggers` row (box, sphere
 |---|---|---|
 | `color` | idle (fades in as the cursor comes near) | blue `0.35, 0.51, 0.76`, alpha `0.28` |
 | `hoverColor` | cursor on the trigger | green `0.10, 0.75, 0.30`, alpha `0.28` |
-| `pressColor` | a mouse button held on the trigger | green `0.10, 1.00, 0.40`, alpha `1.00` |
+| `pressColor` | the trigger a mouse button was pressed on, until that button is let go | green `0.10, 1.00, 0.40`, alpha `1.00` |
 | `bubbleColor` | the 3D target bubble (0.39+) | the trigger's `color` (opaque) when it has one, else blue `0.235, 0.396, 1.0`, alpha `0.75` |
 
 Accepted formats: `"#RRGGBB"`, `"#RRGGBBAA"`, `[r, g, b]`, `[r, g, b, a]` or `{"r":..,"g":..,"b":..,"a":..}`. Components may be `0..1` or `0..255` (any value above 1 switches the whole colour to `0..255`). A colour without alpha uses the default alpha of that state.
@@ -231,6 +231,8 @@ Map triggers to actions defined in your vehicle's `interaction.json` (or `input_
 | `dragY` | **Left Button Held, Cursor Moved Up / Down** (`-1 .. 1`, up positive) | Joystick, slider, mirror aim |
 
 A press and its release always go to the same trigger: `action0` / `action1` / `action2` send `1` when the button goes down on a trigger and `0` when it comes up again, also when the cursor has left the trigger by then. The old hardcoded `action` string of a row still runs only on a click that ends on the trigger.
+
+While a press is held, only the trigger that took it is highlighted (in its pressed colour, wherever the cursor is). Other triggers the cursor comes over, or that move under it, show neither the pressed nor the hover colour and no bubble: a button that opens a door no longer lights up the other switches the door carries past the cursor. A mouse button that went down away from every trigger does not press a trigger it is later moved onto.
 
 ### 5b. Drag (`dragX` / `dragY`)
 
