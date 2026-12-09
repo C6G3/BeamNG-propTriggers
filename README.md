@@ -17,7 +17,8 @@ Traditionally, BeamNG triggers (`vehicleTriggers`) are bound to static JBeam nod
 - **Native UI Integration:** Fully supports the vanilla BeamNG `ui_bindingsLegend` (< 0.39) and the 3D crosshair target bubble (>= 0.39). When hovering over a custom trigger, action titles and keyboard shortcuts appear identically to vanilla vehicle triggers.
 - **Dynamic Event Links:** Features a `propTriggerEventLinks` system that works identically to `triggerEventLinks2`.
 - **Transform Offsets:** Easily offset the clickable area relative to the prop using `baseTranslation` and `baseRotation`.
-- **Per-Trigger Colours:** Optional `color`, `hoverColor`, `pressColor` and `bubbleColor` columns give each trigger its own idle, hover, pressed and 0.39 bubble colour (see section 2c).
+- **Per-Trigger Colours:** Optional `color`, `hoverColor`, `pressColor` and `bubbleColor` columns give each trigger its own idle, hover, pressed and 0.39 bubble colour (see section 2c). The bubble takes the trigger's `color` when no `bubbleColor` is given.
+- **Top Surface Only (`topSurfaceOnly`):** For a trigger mesh with surfaces lying on each other (an icon decal on a button, a cap on a knob) only the top layer is highlighted, so the highlight has one even layer without flicker (see section 2d).
 
 ---
 
@@ -111,7 +112,7 @@ Every column is optional and can be added to any `propTriggers` row (box, sphere
 | `color` | idle (fades in as the cursor comes near) | blue `0.35, 0.51, 0.76`, alpha `0.28` |
 | `hoverColor` | cursor on the trigger | green `0.10, 0.75, 0.30`, alpha `0.28` |
 | `pressColor` | a mouse button held on the trigger | green `0.10, 1.00, 0.40`, alpha `1.00` |
-| `bubbleColor` | the 3D target bubble (0.39+) | blue `0.235, 0.396, 1.0`, alpha `0.75` |
+| `bubbleColor` | the 3D target bubble (0.39+) | the trigger's `color` (opaque) when it has one, else blue `0.235, 0.396, 1.0`, alpha `0.75` |
 
 Accepted formats: `"#RRGGBB"`, `"#RRGGBBAA"`, `[r, g, b]`, `[r, g, b, a]` or `{"r":..,"g":..,"b":..,"a":..}`. Components may be `0..1` or `0..255` (any value above 1 switches the whole colour to `0..255`). A colour without alpha uses the default alpha of that state.
 
@@ -124,6 +125,30 @@ Accepted formats: `"#RRGGBB"`, `"#RRGGBBAA"`, `[r, g, b]`, `[r, g, b, a]` or `{"
 ```
 
 An empty string (`""`) means "use the default".
+
+---
+
+### 2d. Top Surface Only (`topSurfaceOnly`)
+
+A prop mesh often has surfaces lying on each other: an icon decal a fraction of a millimetre above a button face, a cap on a knob. Highlighted as they are, both layers are drawn, so the highlight is darker there and flickers. With `topSurfaceOnly` only one layer is highlighted:
+
+1. a triangle that has another surface of the same mesh right in front of all of it is covered and is not drawn;
+2. a triangle that lies on a remaining surface (a decal on a button face) is not drawn either, so the face below shows one even layer.
+
+| Value | Meaning |
+|---|---|
+| `true` | surfaces within 3 mm of each other count as lying on each other |
+| a number, e.g. `0.005` | that distance in metres instead |
+| missing, `false` or `""` | every triangle is drawn (as before) |
+
+```json
+"propTriggers":[
+    ["id", "targetProp", "type", "size", "meshName", "baseTranslation", "baseRotation", "action", "color", "topSurfaceOnly"],
+    ["door_lock", "door_lock_btn", "mesh", {"x":1, "y":1, "z":1}, "", {"x":0, "y":0, "z":0}, {"x":0, "y":0, "z":0}, "", "#FF000047", true]
+],
+```
+
+Only the highlight changes: clicking still uses the full mesh. The reduced mesh is worked out once per mesh and kept; a mesh above 4000 triangles is left as it is (a warning is logged).
 
 ---
 
