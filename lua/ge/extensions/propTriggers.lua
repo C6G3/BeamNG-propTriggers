@@ -683,6 +683,7 @@ local function parseTriggersTable(vehId, triggersTable, isTriggers2)
                         pressColor  = (not isTriggers2) and parseTriggerColor(col(row, "pressColor", -1)) or nil,
                         bubbleColor = (not isTriggers2) and parseTriggerColor(col(row, "bubbleColor", -1)) or nil,
                         topSurfaceOnly = parseTopSurfaceOnly(col(row, "topSurfaceOnly", -1)),
+                        dragRadius  = tonumber(col(row, "dragRadius", -1)),
                         alpha       = 0,
                         isTriggers2 = isTriggers2,
                     })
@@ -786,6 +787,94 @@ local function firePropTriggerEvent(vehId, triggerId, actionStr, actionValue)
     if not actionLinks then return end
     for _, lnk in ipairs(actionLinks) do
         executePropLink(vehId, lnk, actionValue)
+    end
+end
+
+-- ── Held buttons and drag ───────────────────────────────────────────────────────────────────────
+-- A press is remembered, so its release (actionN with 0) goes to the trigger that was pressed, wherever the cursor is by
+-- then; before, a button let go off the trigger was never reported. While the left button is held on a trigger that has
+-- "dragX" / "dragY" links, those links get the cursor's travel since the press: -1 .. 1, right and up positive, 1 = one
+-- drag radius (row field "dragRadius", a share of the window height, default 0.1), kept inside the unit circle like a
+-- joystick. They get 0 when the button is let go.
+local pressedTriggers = {}   -- [mouse button 0..2] = { vehId, id, hovering }
+local dragState = nil        -- { vehId, id, startX, startY, radius, x, y }
+local DRAG_DEFAULT_RADIUS = 0.1
+
+local function isTriggerHeld(vehId, triggerId)
+    for button = 0, 2 do
+        local p = pressedTriggers[button]
+        if p and p.vehId == vehId and p.id == triggerId then return true end
+    end
+    return false
+end
+
+local function startDrag(vehId, trg, im)
+    local links = propTriggerLinksDict[vehId] and propTriggerLinksDict[vehId][trg.id]
+    if not links or not (links.dragX or links.dragY) then return end
+    local pos = im.GetMousePos()
+    local display = im.GetIO().DisplaySize
+    local height = (display and display.y and display.y > 0) and display.y or 1080
+    local share = trg.dragRadius
+    if not share or share <= 0 then share = DRAG_DEFAULT_RADIUS end
+    dragState = { vehId = vehId, id = trg.id, startX = pos.x, startY = pos.y, radius = math.max(4, share * height), x = 0, y = 0 }
+end
+
+local function sendDrag(x, y)
+    local d = dragState
+    if not d then return end
+    if x ~= d.x then
+        d.x = x
+        firePropTriggerEvent(d.vehId, d.id, 'dragX', x)
+    end
+    if y ~= d.y then
+        d.y = y
+        firePropTriggerEvent(d.vehId, d.id, 'dragY', y)
+    end
+end
+
+local function endDrag()
+    if not dragState then return end
+    sendDrag(0, 0)
+    dragState = nil
+end
+
+-- Every frame, before anything in onPreRender can return early: drag travel, and the releases of remembered presses.
+local function updateHeldInputs()
+    local im = ui_imgui
+    if dragState then
+        if cursorVisible and triggersByVeh[dragState.vehId] and im.IsMouseDown(0) then
+            local pos = im.GetMousePos()
+            local x = (pos.x - dragState.startX) / dragState.radius
+            local y = (dragState.startY - pos.y) / dragState.radius
+            local len = math.sqrt(x * x + y * y)
+            if len > 1 then x, y = x / len, y / len end
+            sendDrag(x, y)
+        else
+            endDrag()
+        end
+    end
+    for button = 0, 2 do
+        local p = pressedTriggers[button]
+        if p and (not cursorVisible or not triggersByVeh[p.vehId] or not im.IsMouseDown(button)) then
+            pressedTriggers[button] = nil
+            if button == 0 then endDrag() end
+            local triggers = triggersByVeh[p.vehId]
+            if triggers then
+                if button == 0 and p.hovering then
+                    -- Legacy: still execute the row's hardcoded action string, on a click that ends on the trigger
+                    for _, trg in ipairs(triggers) do
+                        if trg.id == p.id then
+                            if trg.action and trg.action ~= "" then
+                                local beObj = be:getObjectByID(p.vehId)
+                                if beObj then beObj:queueLuaCommand(string.format('%s', trg.action)) end
+                            end
+                            break
+                        end
+                    end
+                end
+                firePropTriggerEvent(p.vehId, p.id, 'action' .. button, 0)
+            end
+        end
     end
 end
 
@@ -1116,6 +1205,10 @@ end
 local function onVehicleDestroyed(vehId)
     triggersByVeh[vehId] = nil
     propTriggerLinksDict[vehId] = nil
+    if dragState and dragState.vehId == vehId then dragState = nil end
+    for button = 0, 2 do
+        if pressedTriggers[button] and pressedTriggers[button].vehId == vehId then pressedTriggers[button] = nil end
+    end
 end
 
 local function onVehicleSwitched(oldVeh, newVeh, player)
@@ -1128,6 +1221,7 @@ end
 
 local function onPreRender(dt)
     pendingBubble = nil
+    updateHeldInputs()
     if not cursorVisible then
         if checkIs039OrHigher() then clearPropTriggerCrosshairTargetStream() end
         return
@@ -1351,7 +1445,7 @@ local function onPreRender(dt)
                     targetAlpha = (idleC.a or 0.28) * proximity
                 end
 
-                if isHovered and (im.IsMouseDown(0) or im.IsMouseDown(1) or im.IsMouseDown(2)) then
+                if isTriggerHeld(vehId, trg.id) or (isHovered and (im.IsMouseDown(0) or im.IsMouseDown(1) or im.IsMouseDown(2))) then
                     local c = trg.pressColor
                     if c then
                         tr, tg, tb, targetAlpha = c.r, c.g, c.b, c.a or 1.00
@@ -1523,66 +1617,19 @@ local function onPreRender(dt)
                 propTriggers_globalActionsToDraw = actionsListToDraw
             end
 
-            -- ── Input handling (Clicks & Mouse Wheel) ──
+            -- ── Input handling (Clicks, Drag & Mouse Wheel) ──
+            -- the trigger that takes a press keeps it until the button is let go (updateHeldInputs sends the release)
+            for button = 0, 2 do
+                local p = pressedTriggers[button]
+                if p and p.vehId == vehId then p.hovering = (hoveredId == p.id) end
+            end
             if hoveredId and cursorVisible then
-                -- Left Click (action0)
-                if im.IsMouseClicked(0) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            firePropTriggerEvent(vehId, trg.id, 'action0', 1)
-                            break
-                        end
-                    end
-                end
-
-                if im.IsMouseReleased(0) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            -- Legacy: still execute hardcoded action string if present
-                            if trg.action and trg.action ~= "" then
-                                beObj:queueLuaCommand(string.format('%s', trg.action))
-                            end
-                            firePropTriggerEvent(vehId, trg.id, 'action0', 0)
-                            break
-                        end
-                    end
-                end
-
-                -- Right Click (action1)
-                if im.IsMouseClicked(1) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            firePropTriggerEvent(vehId, trg.id, 'action1', 1)
-                            break
-                        end
-                    end
-                end
-
-                if im.IsMouseReleased(1) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            firePropTriggerEvent(vehId, trg.id, 'action1', 0)
-                            break
-                        end
-                    end
-                end
-
-                -- Middle Click (action2)
-                if im.IsMouseClicked(2) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            firePropTriggerEvent(vehId, trg.id, 'action2', 1)
-                            break
-                        end
-                    end
-                end
-
-                if im.IsMouseReleased(2) then
-                    for _, trg in ipairs(triggers) do
-                        if trg.id == hoveredId then
-                            firePropTriggerEvent(vehId, trg.id, 'action2', 0)
-                            break
-                        end
+                -- Left / Right / Middle Click (action0 / action1 / action2); a left press can start a drag
+                for button = 0, 2 do
+                    if im.IsMouseClicked(button) then
+                        pressedTriggers[button] = { vehId = vehId, id = hoveredId, hovering = true }
+                        firePropTriggerEvent(vehId, hoveredId, 'action' .. button, 1)
+                        if button == 0 and hoveredTrgObj then startDrag(vehId, hoveredTrgObj, im) end
                     end
                 end
 
