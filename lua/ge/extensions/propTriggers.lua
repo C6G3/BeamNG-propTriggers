@@ -691,6 +691,172 @@ local function loadOBJ(filepath)
     return tris
 end
 
+-- ── Mesh triggers straight from the vehicle's DAE (no OBJ export needed) ─────────────────────────
+-- meshName forms:  "dae:<object>"  "<file>.dae:<object>"  "vehicles/<veh>/<file>.dae:<object>"
+--                  "<object>" (no extension): the OBJ "<vehDir><object>.obj" if that file exists, else the DAE
+-- <object> is the Blender object name (the COLLADA <node name="...">, the same name jbeam flexbodies and props use).
+-- Vertices are read in the object's own local space (relative to its origin, as Blender shows them in Edit Mode),
+-- Z up, in metres. A prop moves exactly with its object's origin, so a prop trigger with size 1, no baseTranslation and
+-- no baseRotation lies on the prop's mesh. The object's own transform (and scale) is not applied: apply scale in Blender
+-- if the object is scaled. Parsed meshes are kept per file and file time, so resets do not read the DAE again.
+local daeMeshCache = {}
+
+local function daeModTime(path)
+    local ok, st = pcall(function() return FS:stat(path) end)
+    if ok and type(st) == "table" then return st.modtime end
+    return nil
+end
+
+local function daeNumbers(str, asInt)
+    local out, n = {}, 0
+    for num in str:gmatch(asInt and "%d+" or "%S+") do
+        n = n + 1
+        out[n] = tonumber(num)
+    end
+    return out
+end
+
+-- finds <node ... name="meshName"> and returns the id of its first <instance_geometry>
+local function daeGeometryIdForNode(text, meshName)
+    local needle = 'name="' .. meshName .. '"'
+    local pos = 1
+    while true do
+        local s, e = string.find(text, needle, pos, true)
+        if not s then return nil end
+        local i = s
+        while i > 1 and text:byte(i) ~= 60 do i = i - 1 end -- back to the '<' of this tag
+        if text:sub(i, i + 4) == "<node" then
+            local tagEnd = string.find(text, ">", e, true) or e
+            local nextNode = string.find(text, "<node", tagEnd, true) or #text
+            local endNode = string.find(text, "</node>", tagEnd, true) or #text
+            local region = text:sub(tagEnd, math.min(nextNode, endNode))
+            local gid = region:match('<instance_geometry[^>]-url="#([^"]+)"')
+            if gid then return gid end
+        end
+        pos = e + 1
+    end
+end
+
+local function daeParseGeometry(text, geomId, upAxis, unitScale)
+    local g0 = string.find(text, '<geometry id="' .. geomId .. '"', 1, true)
+    if not g0 then return nil, "geometry " .. geomId .. " not found" end
+    local g1 = string.find(text, "</geometry>", g0, true) or #text
+    local blk = text:sub(g0, g1)
+
+    local vblk = blk:match("<vertices.-</vertices>") or ""
+    local posSrc
+    for inputTag in vblk:gmatch("<input[^>]*>") do
+        if inputTag:find('semantic="POSITION"', 1, true) then posSrc = inputTag:match('source="#([^"]+)"') end
+    end
+    if not posSrc then return nil, "no POSITION input in " .. geomId end
+    local sPos = string.find(blk, '<source id="' .. posSrc .. '"', 1, true)
+    if not sPos then return nil, "no position source in " .. geomId end
+    local fa0 = string.find(blk, "<float_array", sPos, true)
+    local faOpenEnd = fa0 and string.find(blk, ">", fa0, true)
+    local fa1 = faOpenEnd and string.find(blk, "</float_array>", faOpenEnd, true)
+    if not fa1 then return nil, "no float_array in " .. geomId end
+    local nums = daeNumbers(blk:sub(faOpenEnd + 1, fa1 - 1), false)
+    local verts = {}
+    for i = 1, #nums - 2, 3 do
+        local x, y, z = nums[i] * unitScale, nums[i + 1] * unitScale, nums[i + 2] * unitScale
+        if upAxis == "Y_UP" then x, y, z = x, -z, y end
+        verts[#verts + 1] = vec3(x, y, z)
+    end
+
+    local tris = {}
+    local function addPolygon(ids, first, count, stride, vOff)
+        if count < 3 then return end
+        local v1 = verts[(ids[first + vOff] or -1) + 1]
+        for k = 1, count - 2 do
+            local v2 = verts[(ids[first + k * stride + vOff] or -1) + 1]
+            local v3 = verts[(ids[first + (k + 1) * stride + vOff] or -1) + 1]
+            if v1 and v2 and v3 then tris[#tris + 1] = {v1, v2, v3} end
+        end
+    end
+    for _, kind in ipairs({"triangles", "polylist", "polygons"}) do
+        local pos = 1
+        while true do
+            local s = string.find(blk, "<" .. kind, pos, true)
+            if not s then break end
+            local e = string.find(blk, "</" .. kind .. ">", s, true) or #blk
+            local prim = blk:sub(s, e)
+            local maxOff, vOff = 0, 0
+            for inputTag in prim:gmatch("<input[^>]*>") do
+                local off = tonumber(inputTag:match('offset="(%d+)"') or "0") or 0
+                if off > maxOff then maxOff = off end
+                if inputTag:find('semantic="VERTEX"', 1, true) then vOff = off end
+            end
+            local stride = maxOff + 1
+            if kind == "polygons" then
+                for pstr in prim:gmatch("<p>(.-)</p>") do
+                    local ids = daeNumbers(pstr, true)
+                    addPolygon(ids, 1, math.floor(#ids / stride), stride, vOff)
+                end
+            else
+                local ids = daeNumbers(prim:match("<p>(.-)</p>") or "", true)
+                if kind == "triangles" then
+                    for first = 1, #ids - 3 * stride + 1, 3 * stride do
+                        addPolygon(ids, first, 3, stride, vOff)
+                    end
+                else
+                    local cursor = 1
+                    for _, n in ipairs(daeNumbers(prim:match("<vcount>(.-)</vcount>") or "", true)) do
+                        addPolygon(ids, cursor, n, stride, vOff)
+                        cursor = cursor + n * stride
+                    end
+                end
+            end
+            pos = e + 1
+        end
+    end
+    return tris
+end
+
+-- textCache: per loading pass, so a DAE is read at most once per vehicle load and then let go
+local function loadDAEMesh(vehDir, meshSpec, textCache)
+    local daeFile, meshName = meshSpec:match("^(.-%.[dD][aA][eE]):(.+)$")
+    if not daeFile then meshName = meshSpec:gsub("^[dD][aA][eE]:", "") end
+    local files
+    if daeFile then
+        if not daeFile:match("^/?vehicles/") then daeFile = vehDir .. daeFile end
+        files = { daeFile }
+    else
+        files = FS:findFiles(vehDir, "*.dae", -1, true, false) or {}
+    end
+    for _, path in ipairs(files) do
+        local key = path .. "|" .. meshName
+        local modtime = daeModTime(path)
+        local cached = daeMeshCache[key]
+        if cached and cached.modtime == modtime then
+            if cached.tris then return cached.tris, path end
+        else
+            local text = textCache and textCache[path]
+            if not text then
+                text = readFile(path)
+                if textCache and text then textCache[path] = text end
+            end
+            local tris = false
+            if text then
+                local gid = daeGeometryIdForNode(text, meshName)
+                if gid then
+                    local upAxis = text:match("<up_axis>%s*(.-)%s*</up_axis>") or "Z_UP"
+                    local unitScale = tonumber(text:match('<unit[^>]-meter="([^"]+)"') or "1") or 1
+                    local parsed, err = daeParseGeometry(text, gid, upAxis, unitScale)
+                    if parsed and #parsed > 0 then
+                        tris = parsed
+                    else
+                        log('E', logTag, "DAE mesh '" .. meshName .. "' in " .. path .. ": " .. tostring(err or "no triangles"))
+                    end
+                end
+            end
+            daeMeshCache[key] = { modtime = modtime, tris = tris }
+            if tris then return tris, path end
+        end
+    end
+    log('E', logTag, "Mesh '" .. tostring(meshName) .. "' not found in " .. (daeFile or (tostring(#files) .. " DAE file(s) under " .. vehDir)))
+    return nil, daeFile
+end
+
 local function loadMeshTriggersOBJ(vehId)
     local triggers = triggersByVeh[vehId]
     if not triggers then return end
@@ -702,6 +868,7 @@ local function loadMeshTriggersOBJ(vehId)
     if not vehDir then return end
     
     local beObj = be:getObjectByID(vehId)
+    local daeTextCache = {} -- DAE text read during this pass only, dropped when the function returns
     for _, trg in ipairs(triggers) do
         local candidates = (trg.targetProps and #trg.targetProps > 0) and trg.targetProps or (trg.targetProp and { trg.targetProp } or nil)
         if candidates and #candidates > 0 then
@@ -719,22 +886,35 @@ local function loadMeshTriggersOBJ(vehId)
         if trg.triggerType == "mesh" and trg.meshName then
             local meshNameStr = type(trg.meshName) == "table" and trg.meshName[1] or trg.meshName
             if type(meshNameStr) == "string" then
-                local meshPath = meshNameStr
-                if not meshPath:lower():match("%.obj$") then
-                    meshPath = meshPath .. ".obj"
-                end
-                
-                if not meshPath:match("^/?vehicles/") then
+                local lowerSpec = meshNameStr:lower()
+                local wantsDae = lowerSpec:match("^dae:") ~= nil or lowerSpec:match("%.dae:") ~= nil
+                local verts, sourcePath = nil, nil
+                if not wantsDae then
+                    local meshPath = meshNameStr
+                    local hadObjExt = meshPath:lower():match("%.obj$") ~= nil
+                    if not hadObjExt then
+                        meshPath = meshPath .. ".obj"
+                    end
+
+                    if not meshPath:match("^/?vehicles/") then
+                        if string.sub(meshPath, 1, 1) == "/" then
+                            meshPath = string.sub(meshPath, 2)
+                        end
+                        meshPath = vehDir .. meshPath
+                    end
                     if string.sub(meshPath, 1, 1) == "/" then
                         meshPath = string.sub(meshPath, 2)
                     end
-                    meshPath = vehDir .. meshPath
+                    if hadObjExt or FS:fileExists(meshPath) then
+                        verts, sourcePath = loadOBJ(meshPath), meshPath
+                    else
+                        wantsDae = true -- a bare name without its .obj file: read the mesh from the vehicle's DAE
+                    end
                 end
-                if string.sub(meshPath, 1, 1) == "/" then
-                    meshPath = string.sub(meshPath, 2)
+                if wantsDae then
+                    verts, sourcePath = loadDAEMesh(vehDir, meshNameStr, daeTextCache)
                 end
-                trg._debugMeshPath = meshPath
-                local verts = loadOBJ(meshPath)
+                trg._debugMeshPath = sourcePath
                 trg.meshVerts = verts
                 
                 if verts and #verts > 0 then
@@ -1301,6 +1481,7 @@ local function onExtensionUnloaded()
 end
 
 M.onExtensionLoaded         = onExtensionLoaded
+M.loadDAEMesh               = loadDAEMesh -- also usable from the console: propTriggers.loadDAEMesh('vehicles/<veh>/', 'dae:<object>')
 M.onExtensionUnloaded       = onExtensionUnloaded
 M.onPreRender               = onPreRender
 M.onDrawDebug               = onDrawDebug

@@ -12,6 +12,7 @@ Traditionally, BeamNG triggers (`vehicleTriggers`) are bound to static JBeam nod
 - **Multiple Target Props (Variant / Swap Support):** `targetProp` (or `targetProps`) accepts a list of candidate prop names (JSON array, nested table, or comma/semicolon/pipe-separated string). `propTriggers` recursively iterates through candidates to bind to whichever prop is currently installed and active on the vehicle (e.g. interchangeable steering wheel variants).
 - **Dynamic In-Game Reconfiguration:** When the player changes vehicle parts in the Vehicle Config menu mid-game, `onVehicleResetted` automatically re-evaluates candidate lists and re-binds triggers to newly equipped parts on the fly.
 - **Mesh Triggers:** Adds a dedicated `mesh` trigger type. You can supply a `.obj` file to define the exact 3D shape of your clickable collision area instead of relying solely on basic boxes or spheres.
+- **Mesh Triggers From The DAE:** A mesh trigger can name an object of the vehicle's `.dae` directly (`"dae:<object>"` or `"<file>.dae:<object>"`), so no separate OBJ export is needed. A prop trigger with an empty `meshName` uses the prop's own mesh, lying exactly on it. Parsed meshes are cached by file time (see section 2b).
 - **Comprehensive Mouse & Wheel Controls:** Supports Left Click (`action0`), Right Click (`action1`), Middle Click (`action2`), and Mouse Wheel scroll (`wheelUp` / `wheelDown` / `wheel`), ideal for interactive rotary dials, volume knobs, fan speeds, switches, and buttons.
 - **Native UI Integration:** Fully supports the vanilla BeamNG `ui_bindingsLegend` (< 0.39) and the 3D crosshair target bubble (>= 0.39). When hovering over a custom trigger, action titles and keyboard shortcuts appear identically to vanilla vehicle triggers.
 - **Dynamic Event Links:** Features a `propTriggerEventLinks` system that works identically to `triggerEventLinks2`.
@@ -71,6 +72,31 @@ Use a custom `.obj` mesh for complex 3D collision surfaces:
     // "vehicles/your_vehicle/mesh/trigger_box.obj" provides the collision geometry.
     ["cruisecontrol_+", "steering_wheel", "mesh", {"x":1, "y":1, "z":1}, "vehicles/your_vehicle/mesh/trigger_box.obj", {"x":0.1, "y":0, "z":0}, {"x":90, "y":0, "z":45}, ""]
 ],
+```
+
+---
+
+### 2b. Mesh Trigger Straight From the Vehicle's DAE (no OBJ export)
+
+`meshName` can name an object in the vehicle's `.dae` instead of an `.obj` file:
+
+| `meshName` | Where the mesh comes from |
+|---|---|
+| `"vehicles/your_vehicle/mesh/trigger_box.obj"` | that OBJ file (unchanged) |
+| `"dae:steering_wheel_button"` | the object `steering_wheel_button` in any `.dae` under the vehicle folder |
+| `"your_vehicle.dae:steering_wheel_button"` | that object in that DAE (path relative to the vehicle folder, or a full `vehicles/...` path) |
+| `"steering_wheel_button"` | `steering_wheel_button.obj` in the vehicle folder if it exists, otherwise the object from the DAE |
+| `""` on a prop trigger | the prop's own mesh, from the DAE |
+
+The object is found by its Blender object name (the COLLADA `<node name>`, the same name flexbodies and props use). Its vertices
+are read in the object's local space (relative to its origin, as in Edit Mode), Z up, in metres, so `size` `{"x":1,"y":1,"z":1}`
+is true size. A prop moves with its object's origin, so a prop trigger with no `baseTranslation` and no `baseRotation` lies exactly
+on the prop. OBJ files exported from Blender are Y up: a trigger moved from an OBJ to the DAE drops the ~90 deg X rotation that
+compensated for that. The object's own scale is not applied (apply scale in Blender). Parsed meshes are cached by file time, so
+resets do not read the DAE again (a 100 MB DAE takes about 0.3 s the first time).
+
+```json
+["window_switch", "my_switch_prop", "mesh", {"x":1, "y":1, "z":1}, "dae:my_switch_prop", {"x":0, "y":0, "z":0}, {"x":0, "y":0, "z":0}, ""]
 ```
 
 ---
