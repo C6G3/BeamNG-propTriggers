@@ -565,10 +565,11 @@ local function parseTriggersTable(vehId, triggersTable, isTriggers2)
                         targetProps = targetProps,
                         action      = col(row, "action", 7) or "",
                         meshName    = col(row, "meshName", 5),
-                        color       = parseTriggerColor(col(row, "color", -1)),
-                        hoverColor  = parseTriggerColor(col(row, "hoverColor", -1)),
-                        pressColor  = parseTriggerColor(col(row, "pressColor", -1)),
-                        bubbleColor = parseTriggerColor(col(row, "bubbleColor", -1)),
+                        -- colours only from propTriggers rows: in triggers2 "color" is the vanilla trigger colour (alpha 1)
+                        color       = (not isTriggers2) and parseTriggerColor(col(row, "color", -1)) or nil,
+                        hoverColor  = (not isTriggers2) and parseTriggerColor(col(row, "hoverColor", -1)) or nil,
+                        pressColor  = (not isTriggers2) and parseTriggerColor(col(row, "pressColor", -1)) or nil,
+                        bubbleColor = (not isTriggers2) and parseTriggerColor(col(row, "bubbleColor", -1)) or nil,
                         alpha       = 0,
                         isTriggers2 = isTriggers2,
                     })

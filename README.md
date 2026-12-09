@@ -104,7 +104,7 @@ resets do not read the DAE again (a 100 MB DAE takes about 0.3 s the first time)
 
 ### 2c. Per-Trigger Colours (`color`, `hoverColor`, `pressColor`, `bubbleColor`)
 
-Every column is optional and can be added to any trigger row (box, sphere or mesh). A trigger without them keeps the default look.
+Every column is optional and can be added to any `propTriggers` row (box, sphere or mesh). A trigger without them keeps the default look. Rows read from `triggers2` keep the default look: there `color` is the vanilla trigger colour, so it is not used here.
 
 | Column | When it is used | Default |
 |---|---|---|
