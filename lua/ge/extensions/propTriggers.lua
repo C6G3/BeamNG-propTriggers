@@ -481,6 +481,34 @@ local function findAvailableProp(beObj, vData, candidates)
     return nil, nil, nil
 end
 
+-- Optional per-trigger colours: {r,g,b,a} / [r,g,b,a] / "#RRGGBB" / "#RRGGBBAA".
+-- Components may be 0..1 or 0..255 (anything above 1 is treated as 0..255). Returns {r,g,b,a} in 0..1 or nil.
+local function parseTriggerColor(raw)
+    if raw == nil then return nil end
+    local r, g, b, a
+    if type(raw) == 'string' then
+        local hex = raw:gsub('^#', '')
+        if #hex ~= 6 and #hex ~= 8 then return nil end
+        r = tonumber(hex:sub(1, 2), 16)
+        g = tonumber(hex:sub(3, 4), 16)
+        b = tonumber(hex:sub(5, 6), 16)
+        a = (#hex == 8) and tonumber(hex:sub(7, 8), 16) or nil
+        if not (r and g and b) then return nil end
+        return { r = r / 255, g = g / 255, b = b / 255, a = a and (a / 255) or nil }
+    elseif type(raw) == 'table' then
+        r = raw.r or raw[1]
+        g = raw.g or raw[2]
+        b = raw.b or raw[3]
+        a = raw.a or raw[4]
+    else
+        return nil
+    end
+    r, g, b, a = tonumber(r), tonumber(g), tonumber(b), tonumber(a)
+    if not (r and g and b) then return nil end
+    local scale = (r > 1 or g > 1 or b > 1 or (a and a > 1)) and (1 / 255) or 1
+    return { r = r * scale, g = g * scale, b = b * scale, a = a and (a * scale) or nil }
+end
+
 local function parseTriggersTable(vehId, triggersTable, isTriggers2)
     local vData = core_vehicle_manager.getVehicleData(vehId)
     for _, row in pairs(triggersTable) do
@@ -537,6 +565,10 @@ local function parseTriggersTable(vehId, triggersTable, isTriggers2)
                         targetProps = targetProps,
                         action      = col(row, "action", 7) or "",
                         meshName    = col(row, "meshName", 5),
+                        color       = parseTriggerColor(col(row, "color", -1)),
+                        hoverColor  = parseTriggerColor(col(row, "hoverColor", -1)),
+                        pressColor  = parseTriggerColor(col(row, "pressColor", -1)),
+                        bubbleColor = parseTriggerColor(col(row, "bubbleColor", -1)),
                         alpha       = 0,
                         isTriggers2 = isTriggers2,
                     })
@@ -1196,13 +1228,28 @@ local function onPreRender(dt)
                 local fadeDist = math.max(0.30, maxH + 0.27)
                 local proximity = 1 - math.max(0, math.min(1, (rDist - coreDist) / (fadeDist - coreDist)))
                 
+                local idleC = trg.color
                 local tr, tg, tb = 0.35, 0.51, 0.76
                 local targetAlpha = 0.28 * proximity
+                if idleC then
+                    tr, tg, tb = idleC.r, idleC.g, idleC.b
+                    targetAlpha = (idleC.a or 0.28) * proximity
+                end
 
                 if isHovered and (im.IsMouseDown(0) or im.IsMouseDown(1) or im.IsMouseDown(2)) then
-                    tr, tg, tb, targetAlpha = 0.10, 1.00, 0.40, 1.00
+                    local c = trg.pressColor
+                    if c then
+                        tr, tg, tb, targetAlpha = c.r, c.g, c.b, c.a or 1.00
+                    else
+                        tr, tg, tb, targetAlpha = 0.10, 1.00, 0.40, 1.00
+                    end
                 elseif isHovered then
-                    tr, tg, tb, targetAlpha = 0.10, 0.75, 0.30, 0.28
+                    local c = trg.hoverColor
+                    if c then
+                        tr, tg, tb, targetAlpha = c.r, c.g, c.b, c.a or 0.28
+                    else
+                        tr, tg, tb, targetAlpha = 0.10, 0.75, 0.30, 0.28
+                    end
                 end
 
                 trg.alpha = trg.alpha + (targetAlpha - trg.alpha) * math.min(1, dt * 10)
@@ -1339,7 +1386,12 @@ local function onPreRender(dt)
                         hy = hoveredTrgObj.halfSize and hoveredTrgObj.halfSize.y or 0.1,
                         hz = hoveredTrgObj.halfSize and hoveredTrgObj.halfSize.z or 0.1,
                         actionTitles = actionTitles,
-                        color = {r=0.235, g=0.396, b=1.0, a=0.75},
+                        color = hoveredTrgObj.bubbleColor and {
+                            r = hoveredTrgObj.bubbleColor.r,
+                            g = hoveredTrgObj.bubbleColor.g,
+                            b = hoveredTrgObj.bubbleColor.b,
+                            a = hoveredTrgObj.bubbleColor.a or 0.75,
+                        } or {r=0.235, g=0.396, b=1.0, a=0.75},
                         name = hoveredId
                     }
                 end
