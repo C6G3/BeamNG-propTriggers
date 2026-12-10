@@ -1414,6 +1414,13 @@ local function onPreRender(dt)
             end
 
 
+            -- A press belongs to the trigger it began on (pressedTriggers). A button that is merely still down while the
+            -- cursor comes over another trigger, or while another trigger moves under it, does not press that one: a door
+            -- swinging open under a held cursor used to light up every switch it carried past. While a press is held, the
+            -- other triggers show no hover and no bubble either; they will not get that click.
+            local anyHeld = pressedTriggers[0] ~= nil or pressedTriggers[1] ~= nil or pressedTriggers[2] ~= nil
+            local clickedNow = im.IsMouseClicked(0) or im.IsMouseClicked(1) or im.IsMouseClicked(2)
+
             for _, trg in ipairs(triggers) do
                 if not trg._center then goto skip_draw end
 
@@ -1445,14 +1452,16 @@ local function onPreRender(dt)
                     targetAlpha = (idleC.a or 0.28) * proximity
                 end
 
-                if isTriggerHeld(vehId, trg.id) or (isHovered and (im.IsMouseDown(0) or im.IsMouseDown(1) or im.IsMouseDown(2))) then
+                -- pressed: the trigger that holds a press, or the one under the cursor in the frame a button goes down
+                -- (it takes that press in the input handling below)
+                if isTriggerHeld(vehId, trg.id) or (isHovered and clickedNow) then
                     local c = trg.pressColor
                     if c then
                         tr, tg, tb, targetAlpha = c.r, c.g, c.b, c.a or 1.00
                     else
                         tr, tg, tb, targetAlpha = 0.10, 1.00, 0.40, 1.00
                     end
-                elseif isHovered then
+                elseif isHovered and not anyHeld then
                     local c = trg.hoverColor
                     if c then
                         tr, tg, tb, targetAlpha = c.r, c.g, c.b, c.a or 0.28
@@ -1507,7 +1516,7 @@ local function onPreRender(dt)
                 end
             end
 
-            if hoveredId and hoveredTrgObj then
+            if hoveredId and hoveredTrgObj and (not anyHeld or isTriggerHeld(vehId, hoveredId)) then
                 local vehLinks = propTriggerLinksDict[vehId]
                 local vData = extensions.core_vehicle_manager.getVehicleData(vehId)
                 local actionTitles = {}
