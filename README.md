@@ -2,6 +2,8 @@
 
 `propTriggers` is a custom Lua extension for BeamNG.drive that vastly improves vehicle interiors by allowing modders to bind interactive click triggers directly to animated vehicle props.
 
+> **Version 2 (`propTriggers2`)** ships as its own versioned file, `lua/ge/extensions/propTriggers2/v020000.lua`, so mods carrying different releases no longer overwrite each other. It reads the same JBeam sections as before. See [Installation](#installation) and [Several mods, one extension](#several-mods-one-extension).
+
 Traditionally, BeamNG triggers (`vehicleTriggers`) are bound to static JBeam nodes. If you have an animated prop (such as an indicator stalk, gear shifter, steering wheel, or switch), a node-based trigger stays behind or drifts when the prop moves. `propTriggers` solves this by attaching triggers directly to the live 3D transform of the prop, perfectly following its position and rotation in real time without requiring complex animation curves.
 
 ---
@@ -20,18 +22,27 @@ Traditionally, BeamNG triggers (`vehicleTriggers`) are bound to static JBeam nod
 - **Per-Trigger Colours:** Optional `color`, `hoverColor`, `pressColor` and `bubbleColor` columns give each trigger its own idle, hover, pressed and 0.39 bubble colour (see section 2c). The bubble takes the trigger's `color` when no `bubbleColor` is given.
 - **Drag (`dragX` / `dragY`):** Hold the left button on a trigger and drag: two event links get the cursor's travel as `-1 .. 1` values, like a joystick. For mirror adjusters, sliders, seat or steering column switches (see section 5b).
 - **Press and Release Stay Together:** The trigger that takes a mouse press also gets its release, wherever the cursor is by then, so hold-type actions (`onUp`) are never left hanging.
+- **One Press at a Time:** While a mouse button holds a press on a trigger, no other trigger can take a click or a wheel step, and the game's own vehicle triggers (`triggers2`) are switched off until it is let go, so nothing is clicked by accident while you drag (aiming a mirror) or while a part moves under the cursor. While the game holds one of its own triggers, prop triggers stay out of the way too.
+- **Safe Alongside Other Mods:** Each release has its own file; when several mods carry different releases, all load and only the newest one works. An old `propTriggers.lua` (1.x) loaded by another mod is switched off and its vehicles are handled by the newer copy.
 - **Top Surface Only (`topSurfaceOnly`):** For a trigger mesh with surfaces lying on each other (an icon decal on a button, a cap on a knob) only the top layer is highlighted, so the highlight has one even layer without flicker (see section 2d).
 
 ---
 
 ## Installation
 
-Copy `propTriggers.lua` into your mod's folder structure at the following path:
+Copy the release file into your mod, keeping its folder and name exactly:
 ```
-lua/ge/extensions/propTriggers.lua
+lua/ge/extensions/propTriggers2/v020000.lua
 ```
 
-BeamNG automatically loads the extension when a vehicle spawns.
+Load it from your vehicle, for example in the `init` of one of its Lua controllers (loading it again is harmless):
+```lua
+obj:queueGameEngineLua('extensions.load("propTriggers2_v020000")')
+```
+
+The file name is the version, two digits each: `v020000` is 2.0.0, `v020103` would be 2.1.3 (BeamNG turns every `_` in an extension name into a folder, so the version cannot contain underscores). Use the name of the file you ship in the `extensions.load` call.
+
+**Upgrading from propTriggers 1.x:** your JBeam (`propTriggers`, `propTriggerEventLinks`) stays as it is. Delete `lua/ge/extensions/propTriggers.lua` from your mod, add the file above and change the `extensions.load` call. The 1.x file `lua/ge/extensions/propTriggers.lua` is still in this repository for reference but is no longer maintained: every mod that carries it owns the same path, and whichever loads last silently replaces the others.
 
 ---
 
@@ -234,6 +245,8 @@ A press and its release always go to the same trigger: `action0` / `action1` / `
 
 While a press is held, only the trigger that took it is highlighted (in its pressed colour, wherever the cursor is). Other triggers the cursor comes over, or that move under it, show neither the pressed nor the hover colour and no bubble: a button that opens a door no longer lights up the other switches the door carries past the cursor. A mouse button that went down away from every trigger does not press a trigger it is later moved onto.
 
+Only one trigger can be in use at a time. While a press is held, a second button pressed over another trigger does nothing and the mouse wheel only reaches the held trigger. The game's own vehicle triggers (`triggers2`) are switched off for as long as the press is held: they do not light up, show their bubble or take a click while the cursor crosses them. The other way round, while the game holds one of its own triggers, prop triggers show no hover and take no click.
+
 ### 5b. Drag (`dragX` / `dragY`)
 
 While the left button is held on a trigger that has a `dragX` or `dragY` link, those links receive how far the cursor has moved since the press: `-1 .. 1`, right and up positive. `1` is one drag radius, and the two values together stay inside the unit circle, like a joystick. When the button is let go both get `0`. `action0` of the same trigger still gets its `1` (press) and `0` (release), so it can be used to know that the control is held.
@@ -287,6 +300,18 @@ Define clickable vehicle interaction actions in `vehicles/<vehicle_name>/<vehicl
   }
 }
 ```
+
+---
+
+## Several Mods, One Extension
+
+Many mods can carry `propTriggers2`, each with the release it was built with. Because each release has its own file (`propTriggers2/v020000.lua`, a later one `propTriggers2/v020100.lua`, ...), nothing overwrites anything:
+
+- Every loaded copy registers its version in the shared table `propTriggers2Registry`. Only the highest version draws triggers and handles input; the others stay idle and take over by themselves if the newest one is unloaded (its mod disabled). Equal versions are the same file, so it does not matter which one runs.
+- A propTriggers 1.x (`lua/ge/extensions/propTriggers.lua`, which declares no version) that another mod still loads is unloaded by the active `propTriggers2`, which then handles that mod's vehicles too: 1.x vehicles use the same JBeam sections. A copy at the old path that declares a higher `M.version` would win instead.
+- Therefore every `propTriggers2` release must keep reading everything older releases read. New features add columns or inputs; they never change what an existing row means.
+
+Wheel links can also show their own rows in the 0.39+ bubble when a mod ships the UI module `ui/modModules/c6g3PropTriggerHint`; without that module the game's own bubble rows are used.
 
 ---
 
